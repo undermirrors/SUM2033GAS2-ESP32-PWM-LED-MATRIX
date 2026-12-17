@@ -1,201 +1,100 @@
 #include <Arduino.h>
-#include <WiFi.h>
-#include <ArduinoWebsockets.h>
+
+// ---------------------------------------------------------------------------
+// Panel selection: change PANEL_IC to match your LED panel driver IC.
+//   PANEL_SUM2033 -> SUM2033GAS2
+//   PANEL_SUM2030 -> SUM2030GAS2
+// ---------------------------------------------------------------------------
+#define PANEL_SUM2033 1
+#define PANEL_SUM2030 2
+#define PANEL_IC PANEL_SUM2033
+
+#if PANEL_IC == PANEL_SUM2033
 #include <Sum2033Display.h>
+using PanelConfig = Sum2033Config;
+using PanelDisplay = Sum2033Display;
+#elif PANEL_IC == PANEL_SUM2030
+#include <Sum2030Display.h>
+using PanelConfig = Sum2030Config;
+using PanelDisplay = Sum2030Display;
+#else
+#error "Unsupported PANEL_IC (use PANEL_SUM2033 or PANEL_SUM2030)"
+#endif
 
-#include <string.h>
+// Wiring: Seengreat / Waveshare-style RGB Matrix Adapter Board (E), rev2.2,
+// ESP32-S3-DevKitC-1 (V2.x S3 pin mapping).
+static PanelConfig panelConfig() {
+  PanelConfig cfg;  // chip-specific defaults are already set by PanelConfig
 
-#include "secrets.h"
+  // --- Pins (adjust to your wiring) -----------------------------------------
+  cfg.pins.r1 = 18; cfg.pins.g1 = 8;  cfg.pins.b1 = 17;
+  cfg.pins.r2 = 16; cfg.pins.g2 = 1;  cfg.pins.b2 = 15;
+  cfg.pins.a = 7;   cfg.pins.b = 48; cfg.pins.c = 6; cfg.pins.d = 47; cfg.pins.e = 2;
+  cfg.pins.clk = 5; cfg.pins.lat = 21; cfg.pins.oe = 4;  // OE = GCLK
 
-using namespace websockets;
+  // --- Panel geometry -------------------------------------------------------
+  cfg.width = 32;  // pixels wide (16 per chip)
+  cfg.scan = 16;   // row addresses; panel height = 2 * scan
 
-// Two 32x32 P6 RGB modules (1/4 scan) chained horizontally: 64x32 canvas.
-// Frames received over WebSocket are shown on the chain.
-//
-// Paramètres adaptés pour SUM2030GAS2 :
-// - scanField = 15 (correction du décalage de balayage)
-// - d = -1, e = -1 (pas de broches D et E pour du 32x32 four-scan)
-// - gclkMultiplier = 8 (limite matérielle du SUM2030)
+  // --- Signal / quality -----------------------------------------------------
+  cfg.brightness = 16;     // 0-63
+  cfg.colorBits = 13;      // 10-13
+  cfg.clockHz = 10000000;  // lower if you see random speckles
 
-static const char* kServerHost = "192.168.1.97";
-static const uint16_t kServerPort = 18080;
-static const char* kServerPath = "/esp/ws";
+  // --- Chip-specific overrides (optional) -----------------------------------
+  // SUM2033 defaults: gclkMultiplier=16, scanField=auto (scan-1)
+  // SUM2030 defaults: gclkMultiplier=8,  scanField=auto (15)
+  // cfg.gclkMultiplier = 8;
+  // cfg.scanField = 15;   // SUM2030: confirm with examples/sum2030_diagnostic/
 
-// Geometry of one physical panel and of the chain.
-static constexpr uint16_t kPanelW = 32;
-static constexpr uint16_t kPanelH = 32;
-static constexpr uint8_t kPanelCount = 2;
-
-static Sum2033Config panelConfig()
-{
-  Sum2033Config cfg;
-  cfg.pins.r1 = 18;
-  cfg.pins.g1 = 8;
-  cfg.pins.b1 = 17;
-  cfg.pins.r2 = 16;
-  cfg.pins.g2 = 1;
-  cfg.pins.b2 = 15;
-
-  cfg.pins.a = 7;
-  cfg.pins.b = 48;
-  cfg.pins.c = 6;
-  cfg.pins.d = -1; // Désactivé pour le four-scan 32x32
-  cfg.pins.e = -1; // Désactivé pour le four-scan 32x32
-
-  cfg.pins.clk = 5;
-  cfg.pins.lat = 21;
-  cfg.pins.oe  = 4; /* also GCLK */
-
-  cfg.brightness = 48;      // 0-63 (6 bits)
-  cfg.colorBits = 10;       // 10 bits (recommandé pour la stabilité)
-  cfg.gclkMultiplier = 8;   // Le SUM2030 ne supporte que x8 (datasheet)
-
-  cfg.clockHz = 4000000;    // Fréquence d'horloge stable (4 MHz)
-  cfg.scanField = 15;       // Valeur correcte trouvée pour le SUM2030
   return cfg;
 }
 
-// 64x32 canvas: two 32x32 four-scan panels chained horizontally.
-static Sum2033Display display(kPanelW * kPanelCount, kPanelH, /*fourScan=*/true,
-                              /*chainLength=*/kPanelCount);
-static WebsocketsClient webSocket;
+static PanelDisplay display(32, 32);
 
-// Copy an RGB888 frame into the display canvas.
-static bool showFrame(const uint8_t* payload, size_t length) {
-  uint8_t* fb = display.buffer();
-  if (!fb) return false;
+static void showTestGradient() {
+  auto gamma16 = [](float v) { return uint16_t(powf(v / 65535.0f, 2.4f) * 65535.0f); };
+  const float xStep = 65535.0f / (display.width() - 1);
+  const float yStep = 65535.0f / (display.height() - 1);
+  display.panel().render([&](int x, int y) -> sum::Rgb16 {
+    return {gamma16(x * xStep), gamma16(y * yStep), 0};
+  });
+}
 
-  const size_t panelBytes = size_t(kPanelW) * kPanelH * 3;
-  const size_t canvasBytes = size_t(display.width()) * display.height() * 3;
+static uint8_t sinTable[256];
 
-  if (length >= canvasBytes) {
-    memcpy(fb, payload, canvasBytes);
-  } else if (length >= panelBytes) {
-    for (uint8_t p = 0; p < kPanelCount; ++p) {
-      for (uint16_t y = 0; y < kPanelH; ++y) {
-        const uint8_t* src = payload + size_t(y) * kPanelW * 3;
-        uint8_t* dst = fb + (size_t(y) * display.width() + size_t(p) * kPanelW) * 3;
-        memcpy(dst, src, size_t(kPanelW) * 3);
-      }
+static void drawPlasma(uint32_t t) {
+  for (int y = 0; y < display.height(); y++) {
+    for (int x = 0; x < display.width(); x++) {
+      uint8_t v = sinTable[uint8_t(x * 4 + t)] / 4 + sinTable[uint8_t(y * 5 - t * 2)] / 4 +
+                  sinTable[uint8_t((x + y) * 3 + t)] / 4 + sinTable[uint8_t(x * y / 8 - t)] / 4;
+      display.setPixel(x, y, sinTable[uint8_t(v + t)], sinTable[uint8_t(v + 85)],
+                       sinTable[uint8_t(v + 170 - t)]);
     }
-  } else {
-    return false;
-  }
-
-  display.flip();
-  return true;
-}
-
-static void onMessageCallback(WebsocketsMessage message) {
-  if (!message.isBinary()) {
-    Serial.printf("WS text: %s\n", message.data().c_str());
-    return;
-  }
-
-  const uint8_t* payload = reinterpret_cast<const uint8_t*>(message.c_str());
-  const size_t length = message.length();
-  Serial.printf("WS frame: %u bytes\n", unsigned(length));
-
-  if (showFrame(payload, length)) {
-    webSocket.send("ACK");
-  } else {
-    Serial.printf("WS frame too small (need >= %u bytes)\n",
-                  unsigned(size_t(kPanelW) * kPanelH * 3));
   }
 }
 
-static void onEventsCallback(WebsocketsEvent event, String data) {
-  (void)data;
-  switch (event) {
-    case WebsocketsEvent::ConnectionOpened:
-      Serial.println("WS connected");
-      break;
-    case WebsocketsEvent::ConnectionClosed:
-      Serial.println("WS closed");
-      break;
-    case WebsocketsEvent::GotPing:
-      Serial.println("WS ping");
-      break;
-    case WebsocketsEvent::GotPong:
-      Serial.println("WS pong");
-      break;
-  }
-}
-
-static uint32_t lastReconnectAttempt = 0;
-
-static bool connectWebSocket() {
-  Serial.printf("WS connecting to ws://%s:%u%s\n", kServerHost, kServerPort, kServerPath);
-  if (!webSocket.connect(kServerHost, kServerPort, kServerPath)) {
-    Serial.println("WS connect failed");
-    return false;
-  }
-  return true;
-}
-
-void setup()
-{
+void setup() {
   Serial.begin(115200);
-  delay(200);
+  for (int i = 0; i < 256; i++) sinTable[i] = uint8_t(127.5f + 127.5f * sinf(i * 2 * PI / 256));
 
   if (!display.begin(panelConfig())) {
     while (true) {
-      Serial.println("SUM2033 init failed (bad config or not enough internal RAM)");
+      Serial.println("Panel init failed (bad config or not enough internal RAM)");
       delay(1000);
     }
   }
 
-  display.fillScreen(0);
-  display.flip();
+  Serial.printf("SUM panel: %dx%d, CLK %u Hz, refresh %.1f Hz, DMA memory %u bytes\n",
+                display.width(), display.height(), unsigned(display.panel().clockHz()),
+                display.panel().refreshRate(), unsigned(display.panel().memoryUsage()));
 
-  Sum2033& panel = display.panel();
-  Serial.printf("SUM2033: %dx%d canvas, CLK %u Hz, refresh %.1f Hz, DMA memory %u bytes\n",
-                display.width(), display.height(), unsigned(panel.clockHz()),
-                panel.refreshRate(), unsigned(panel.memoryUsage()));
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.printf("WiFi connecting to %s", WIFI_SSID);
-  const uint32_t wifiStart = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 30000) {
-    delay(500);
-    Serial.print('.');
-  }
-  Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("WiFi connected, IP: ");
-    Serial.println(WiFi.localIP());
-  } else {
-    Serial.println("WiFi not connected yet, will keep retrying in loop");
-  }
-
-  webSocket.onMessage(onMessageCallback);
-  webSocket.onEvent(onEventsCallback);
-
-  for (uint8_t attempt = 0; attempt < 5; ++attempt) {
-    if (connectWebSocket()) break;
-    delay(2000);
-  }
-  lastReconnectAttempt = millis();
+  showTestGradient();
+  delay(2000);
 }
 
-void loop()
-{
-  if (WiFi.status() != WL_CONNECTED) {
-    delay(100);
-    return;
-  }
-
-  if (webSocket.available()) {
-    webSocket.poll();
-    lastReconnectAttempt = millis();
-    return;
-  }
-
-  if (millis() - lastReconnectAttempt > 5000) {
-    lastReconnectAttempt = millis();
-    connectWebSocket();
-  }
-  delay(10);
+void loop() {
+  static uint32_t t = 0;
+  drawPlasma(t++);
+  display.flip();
 }

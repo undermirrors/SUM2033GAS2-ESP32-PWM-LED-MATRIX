@@ -1,4 +1,4 @@
-#include "Sum2033Protocol.h"
+#include "SumProtocol.h"
 
 #include <stdlib.h>
 
@@ -6,7 +6,7 @@
 #include <esp_heap_caps.h>
 #endif
 
-namespace sum2033 {
+namespace sum {
 
 uint32_t gSpread[256][4];
 
@@ -38,7 +38,7 @@ FrameLayout::~FrameLayout() {
   free(rowValues_);
 }
 
-bool FrameLayout::configure(const Sum2033Config& cfg) {
+bool FrameLayout::configure(const SumConfig& cfg) {
   free(dataTemplate_);
   free(rowValues_);
   dataTemplate_ = nullptr;
@@ -58,7 +58,12 @@ bool FrameLayout::configure(const Sum2033Config& cfg) {
   gclkPerRow_ = (1 << colorBits_) / gclkMultiplier_;
   gclkHalfPeriod_ = cfg.gclkHalfPeriod;
   shiftDuringPwm_ = cfg.shiftDuringPwm;
-  setScanField(cfg.scanField);
+  // Chip-specific default for the REG2 scan field when not explicitly set.
+  // SUM2033: field == scan - 1. SUM2030: register layout differs; default to 15
+  // (confirmed for 32x32 1/4-scan SUM2030GAS2 panels).
+  int scanField = cfg.scanField;
+  if (scanField < 0 && cfg.chip == SumChip::SUM2030) scanField = 15;
+  setScanField(scanField);
   setRegOverride(1, cfg.reg1Override);
   setRegOverride(2, cfg.reg2Override);
   setRegOverride(3, cfg.reg3Override);
@@ -171,4 +176,4 @@ void FrameLayout::writeRow(uint16_t* dst, int row) const {
   for (size_t k = latchWords - 1; k < dataWords_; k += latchWords) dst[dataOffset_ + k] |= kLat;
 }
 
-}  // namespace sum2033
+}  // namespace sum

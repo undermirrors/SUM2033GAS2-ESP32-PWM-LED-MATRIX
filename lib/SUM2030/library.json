@@ -1,0 +1,10 @@
+{
+  "name": "SUM2030",
+  "version": "1.0.0",
+  "description": "SUM2030GAS2 LED panel config for the SUM ESP32-S3 DMA driver",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": {
+    "SUM": "*"
+  }
+}

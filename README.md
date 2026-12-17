@@ -5,7 +5,7 @@ This driver is most likely can be used to drive similar SUM20XX panels, i've see
 
 ## Optimized DMA driver
 
-`lib/SUM2033` is a fast driver for the same panel and the same wiring. The panel is refreshed entirely by hardware: the ESP32-S3 LCD peripheral (LCD_CAM, i8080 mode, 16 bit bus) streams a prepared sequence of pin states from RAM with GDMA, forever, without any CPU involvement.
+`lib/SUM` is the common fast driver core (used by both SUM2033 and SUM2030) for the same panel and the same wiring. The panel is refreshed entirely by hardware: the ESP32-S3 LCD peripheral (LCD_CAM, i8080 mode, 16 bit bus) streams a prepared sequence of pin states from RAM with GDMA, forever, without any CPU involvement.
 
 - LCD `PCLK` drives the panel `CLK` pin; every other panel pin is one bit of the 16 bit words (routed through the GPIO matrix, so **the wiring is unchanged**). `OE`/GCLK is toggled as a data bit, one word high, one word low.
 - One DMA loop = one panel refresh: config registers, VSYNC, then for every row the 17 blanking GCLK pulses, the row switch and the PWM GCLK pulses, exactly like the bit-banged code.
@@ -39,22 +39,28 @@ It needs about 135 KB of internal RAM for the two DMA buffers of a 64x64 panel, 
 > instead, or check the driver IC on the back: this library only speaks the
 > SUM2033 protocol.
 
-> **SUM2030GAS2 panels:** the REG2 scan field can be set independently of the
-> stream geometry (`Sum2033Config::scanField`, `Sum2033::setScanField()`), see
-> [SUM2030.md](SUM2030.md) (French) and the diagnostic sketch in `src/main.cpp`.
+> **SUM2030GAS2 panels:** use `Sum2030Config` / `Sum2030Display` (from
+> `lib/SUM2030`) instead of `Sum2033Config` / `Sum2033Display` to get the
+> SUM2030-safe defaults (x8 GCLK max, REG2 scan-field default). The scan field
+> can still be overridden (`cfg.scanField`, `setScanField()`), see
+> [SUM2030.md](SUM2030.md) (French) and the diagnostic sketch in
+> `examples/sum2030_diagnostic/`. A WebSocket example for two 32x32 1/4-scan
+> SUM2030GAS2 panels is in `examples/sum2030_websocket/`.
 
 ### Usage
 
-With the Adafruit_GFX canvas (see `src/main.cpp` for a complete demo):
+Select the chip in `src/main.cpp` by setting `PANEL_IC` to `PANEL_SUM2033` or
+`PANEL_SUM2030` (the config type and include switch automatically). SUM2030
+examples are under `examples/`.
 
 ```cpp
-#include <Sum2033Display.h>
+#include <Sum2033Display.h> // or <Sum2030Display.h>
 
-Sum2033Display display(32, 32);
+Sum2033Display display(32, 32); // or Sum2030Display
 
 void setup() {
-  Sum2033Config cfg;         // defaults: the wiring above, 13 bit, x16, brightness 63
-  cfg.clockHz = 16000000;    // optional, faster refresh
+  Sum2033Config cfg;      // or Sum2030Config (SUM2030-safe defaults)
+  cfg.clockHz = 16000000; // optional
   display.begin(cfg);
 }
 
@@ -62,8 +68,7 @@ void loop() {
   display.fillScreen(0);
   display.setCursor(0, 0);
   display.print(millis());
-  display.setPixel(10, 10, 255, 128, 0);  // 24 bit color
-  display.flip();                          // queued for the next refresh
+  display.flip();
 }
 ```
 
@@ -72,7 +77,7 @@ Or without a framebuffer, straight into the DMA buffer, with 16 bit (linear) pre
 ```cpp
 Sum2033 panel;
 panel.begin();
-panel.render([](int x, int y) -> sum2033::Rgb16 {
+panel.render([](int x, int y) -> sum::Rgb16 {
   return {uint16_t(x * 1040), uint16_t(y * 1040), 0};
 });
 ```
@@ -90,7 +95,7 @@ panel.render([](int x, int y) -> sum2033::Rgb16 {
 `test/host/protocol_test.cpp` runs on a PC. It feeds a behavioral model of the SUM2033 chain (shift registers, LAT commands, config registers, double buffered SRAM, GCLK/row tracking) with the original bit-banged code and with the DMA stream, and checks that they produce the same registers, the same GCLK/row sequence and the same image, for all color depths and multipliers:
 
 ```
-g++ -std=c++11 -O2 -Ilib/SUM2033/src test/host/protocol_test.cpp lib/SUM2033/src/Sum2033Protocol.cpp -o protocol_test && ./protocol_test
+g++ -std=c++11 -O2 -Ilib/SUM/src test/host/protocol_test.cpp lib/SUM/src/SumProtocol.cpp -o protocol_test && ./protocol_test
 ```
 
 ## So what I know now

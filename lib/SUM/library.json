@@ -1,0 +1,7 @@
+{
+  "name": "SUM",
+  "version": "1.0.0",
+  "description": "Common DMA driver core for SUM20xx (SUM2033/SUM2030) LED panels on ESP32-S3",
+  "frameworks": "arduino",
+  "platforms": "espressif32"
+}

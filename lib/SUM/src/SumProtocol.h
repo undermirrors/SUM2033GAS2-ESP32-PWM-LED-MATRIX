@@ -1,4 +1,4 @@
-// SUM2033 panel protocol and DMA stream layout.
+// SUM20xx (SUM2033/SUM2030) panel protocol and DMA stream layout.
 //
 // This file has no hardware dependencies (it also builds on a PC, see test/host),
 // it only knows how to lay out the stream of 16-bit words that the ESP32-S3 LCD
@@ -35,7 +35,7 @@
 
 // Pin numbers are ESP32 GPIOs, -1 = not connected. Defaults are the rev2.2
 // RGB Matrix Adapter Board (E) with an ESP32-S3-DevKitC-1 (V2.x S3 mapping).
-struct Sum2033Pins {
+struct SumPins {
   int8_t r1 = 18, g1 = 8, b1 = 17;
   int8_t r2 = 16, g2 = 1, b2 = 15;
   int8_t a = 7, b = 48, c = 6, d = 47, e = 2;
@@ -44,14 +44,22 @@ struct Sum2033Pins {
   int8_t oe = 4;  // OE is the GCLK input of the SUM2033
 };
 
-struct Sum2033Config {
-  Sum2033Pins pins;
+enum class SumChip : uint8_t {
+  SUM2033 = 0,
+  SUM2030 = 1,
+};
+
+struct SumConfig {
+  // Chip/driver-IC variant. Defaults to SUM2033. Use chip-specific config (Sum2033Config / Sum2030Config) to get the right defaults.
+  SumChip chip = SumChip::SUM2033;
+
+  SumPins pins;
 
   uint16_t width = 32;  // pixels, 16 per SUM2033 chip (can be larger for chained panels)
   uint8_t scan = 16;    // multiplexed rows (1/16 scan), panel height = 2 * scan
 
   uint8_t colorBits = 13;       // 10..13, PWM depth used by the chip
-  uint8_t gclkMultiplier = 16;  // 8 or 16, in-chip GCLK multiplier
+  uint8_t gclkMultiplier = 16;  // 8 or 16, in-chip GCLK multiplier (SUM2030 max is 8)
   uint8_t brightness = 63;      // 0..63, global brightness register
 
   // Frequency of CLK (one stream word). GCLK runs at half of it. Every refresh
@@ -78,13 +86,11 @@ struct Sum2033Config {
 
   // --- Config registers (other SUM20xx chips) ------------------------------------
   // Value written to the 5 bit "scan lines" field of REG2 (bits 6..10).
-  // -1 = scan - 1, which is what the SUM2033 expects. The SUM2033 layout was
-  // only ever verified with 1/32 scan (all ones), and the SUM2030GAS2 (max
-  // 1/16 scan) seems to read this field differently: if the chip wraps its
-  // rows too early (e.g. only half of the row addresses light, each one
-  // repeated 4 rows further), set this explicitly. Use the sweep of the
-  // diagnostic sketch (src/main.cpp) to find the right value. This only changes
-  // the register, not the stream geometry (width/scan stay as they are).
+  // -1 = auto: scan - 1 for SUM2033. For SUM2030 the register layout differs;
+  // use Sum2030Config (defaults to 15 for 32x32 1/4-scan panels) or run the
+  // diagnostic sketch (examples/sum2030_diagnostic/) to find the value.
+  // This only changes the register, not the stream geometry (width/scan stay as
+  // they are).
   int8_t scanField = -1;
   // Raw register values, -1 = computed (REG1 = 0, REG2 from brightness/scan/
   // colorBits, REG3 from gclkMultiplier). A raw REG2 also replaces brightness.
@@ -93,7 +99,7 @@ struct Sum2033Config {
   int32_t reg3Override = -1;
 };
 
-namespace sum2033 {
+namespace sum {
 
 // Word bit layout (see top of file).
 constexpr int kBitR1 = 0;
@@ -142,7 +148,7 @@ class FrameLayout {
   FrameLayout& operator=(const FrameLayout&) = delete;
 
   // Validates the configuration and computes the stream layout.
-  bool configure(const Sum2033Config& cfg);
+  bool configure(const SumConfig& cfg);
   bool valid() const { return dataTemplate_ != nullptr && rowValues_ != nullptr; }
 
   int width() const { return width_; }
@@ -159,7 +165,7 @@ class FrameLayout {
   size_t dataWords() const { return dataWords_; }    // data words per row
 
   // Register values sent in every header (same as the bit-banged driver unless
-  // overridden, see Sum2033Config::scanField / regNOverride).
+  // overridden, see SumConfig::scanField / regNOverride).
   uint16_t reg1() const { return regOverride_[0] >= 0 ? uint16_t(regOverride_[0]) : 0; }
   uint16_t reg2(uint8_t brightness) const;
   uint16_t reg3() const;
@@ -268,4 +274,4 @@ void FrameLayout::encodeRow(uint16_t* dst, int row, Fetch&& fetch) const {
   }
 }
 
-}  // namespace sum2033
+}  // namespace sum

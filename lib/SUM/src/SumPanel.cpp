@@ -1,7 +1,7 @@
-#include "Sum2033.h"
+#include "SumPanel.h"
 
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
-#error "Sum2033 needs the LCD_CAM peripheral of the ESP32-S3"
+#error "SumPanel needs the LCD_CAM peripheral of the ESP32-S3"
 #endif
 
 #include <math.h>
@@ -23,12 +23,12 @@
 #include <driver/periph_ctrl.h>
 #endif
 
-using namespace sum2033;
+using namespace sum;
 
-static const char* TAG = "sum2033";
+static const char* TAG = "sum";
 
 // GDMA link descriptor (layout defined by the hardware).
-struct Sum2033::DmaDesc {
+struct SumPanel::DmaDesc {
   volatile uint32_t dw0;  // size[11:0] length[23:12] suc_eof[30] owner[31]
   const void* volatile buffer;
   DmaDesc* volatile next;
@@ -51,16 +51,16 @@ size_t descsFor(size_t bytes) { return (bytes + kMaxDescBytes - 1) / kMaxDescByt
 }  // namespace
 
 // Access to Sum2033 internals from the DMA interrupt and descriptor setup.
-struct Sum2033Internal {
-  using DmaDesc = Sum2033::DmaDesc;
+struct SumInternal {
+  using DmaDesc = SumPanel::DmaDesc;
   static_assert(sizeof(DmaDesc) == 12, "GDMA descriptor must be 12 bytes");
 
   static bool onEof(gdma_channel_handle_t chan, gdma_event_data_t* event, void* user);
   static size_t linkBuffer(DmaDesc* d, const void* buffer, size_t bytes);
 };
 
-bool IRAM_ATTR Sum2033Internal::onEof(gdma_channel_handle_t, gdma_event_data_t* event, void* user) {
-  Sum2033* self = static_cast<Sum2033*>(user);
+bool IRAM_ATTR SumInternal::onEof(gdma_channel_handle_t, gdma_event_data_t* event, void* user) {
+  SumPanel* self = static_cast<SumPanel*>(user);
   const DmaDesc* desc = reinterpret_cast<const DmaDesc*>(event->tx_eof_desc_addr);
   int8_t idx;
   if (desc == self->buffers_[0].eofDesc) {
@@ -85,7 +85,7 @@ bool IRAM_ATTR Sum2033Internal::onEof(gdma_channel_handle_t, gdma_event_data_t* 
 }
 
 // Fills descriptors for one buffer, each chained to the following one.
-size_t Sum2033Internal::linkBuffer(DmaDesc* d, const void* buffer, size_t bytes) {
+size_t SumInternal::linkBuffer(DmaDesc* d, const void* buffer, size_t bytes) {
   const uint8_t* p = static_cast<const uint8_t*>(buffer);
   size_t n = 0;
   while (bytes > 0) {
@@ -102,7 +102,7 @@ size_t Sum2033Internal::linkBuffer(DmaDesc* d, const void* buffer, size_t bytes)
 
 // ---------------------------------------------------------------------------
 
-bool Sum2033::begin(const Sum2033Config& config) {
+bool SumPanel::begin(const SumConfig& config) {
   end();
   cfg_ = config;
   if (!layout_.configure(cfg_)) {
@@ -148,7 +148,7 @@ bool Sum2033::begin(const Sum2033Config& config) {
   return true;
 }
 
-void Sum2033::end() {
+void SumPanel::end() {
   running_ = false;
   stopHardware();
   freeBuffers();
@@ -157,7 +157,7 @@ void Sum2033::end() {
   swapSem_ = vsyncSem_ = nullptr;
 }
 
-bool Sum2033::allocBuffers() {
+bool SumPanel::allocBuffers() {
   const size_t headerBytes = layout_.headerWords() * 2;
   const size_t rowBytes = layout_.rowWords() * 2;
   const size_t descCount = descsFor(headerBytes) + layout_.scan() * descsFor(rowBytes);
@@ -169,7 +169,7 @@ bool Sum2033::allocBuffers() {
     b.header = static_cast<uint16_t*>(heap_caps_malloc(headerBytes, kDmaCaps));
     if (!b.descs || !b.header) return false;
     b.descCount = descCount;
-    size_t n = Sum2033Internal::linkBuffer(b.descs, b.header, headerBytes);
+    size_t n = SumInternal::linkBuffer(b.descs, b.header, headerBytes);
     b.eofDesc = &b.descs[n - 1];
     b.eofDesc->dw0 |= kDescSucEof;
     // One allocation per row: ~2 KB blocks are easy to find even in a
@@ -177,13 +177,13 @@ bool Sum2033::allocBuffers() {
     for (int row = 0; row < layout_.scan(); ++row) {
       b.rows[row] = static_cast<uint16_t*>(heap_caps_malloc(rowBytes, kDmaCaps));
       if (!b.rows[row]) return false;
-      n += Sum2033Internal::linkBuffer(&b.descs[n], b.rows[row], rowBytes);
+      n += SumInternal::linkBuffer(&b.descs[n], b.rows[row], rowBytes);
     }
   }
   return true;
 }
 
-void Sum2033::freeBuffers() {
+void SumPanel::freeBuffers() {
   for (int i = 0; i < 2; ++i) {
     Buffer& b = buffers_[i];
     heap_caps_free(b.header);
@@ -193,7 +193,7 @@ void Sum2033::freeBuffers() {
   }
 }
 
-bool Sum2033::startHardware() {
+bool SumPanel::startHardware() {
   // GDMA channel feeding the LCD peripheral.
   gdma_channel_handle_t chan = nullptr;
   gdma_channel_alloc_config_t alloc = {};
@@ -225,7 +225,7 @@ bool Sum2033::startHardware() {
   gdma_set_transfer_ability(chan, &ability);
 #endif
   gdma_tx_event_callbacks_t callbacks = {};
-  callbacks.on_trans_eof = &Sum2033Internal::onEof;
+  callbacks.on_trans_eof = &SumInternal::onEof;
   err = gdma_register_tx_event_callbacks(chan, &callbacks, this);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "GDMA interrupt setup failed (%d)", err);
@@ -278,7 +278,7 @@ bool Sum2033::startHardware() {
   return true;
 }
 
-void Sum2033::stopHardware() {
+void SumPanel::stopHardware() {
   if (lcdEnabled_) {
     LCD_CAM.lcd_user.lcd_start = 0;
     LCD_CAM.lcd_user.lcd_update = 1;
@@ -297,7 +297,7 @@ void Sum2033::stopHardware() {
   }
 }
 
-void Sum2033::routePins(bool toLcd) {
+void SumPanel::routePins(bool toLcd) {
   const Sum2033Pins& p = cfg_.pins;
   // Index = bit of the stream word = LCD data line (see Sum2033Protocol.h).
   int8_t bus[kBitAddr + kAddrLines];
@@ -334,7 +334,7 @@ void Sum2033::routePins(bool toLcd) {
 
 // ---------------------------------------------------------------------------
 
-Sum2033::Buffer& Sum2033::acquire() {
+SumPanel::Buffer& SumPanel::acquire() {
   // The frame queued last time starts with the next refresh; until then both
   // buffers are in use.
   while (pending_ >= 0) xSemaphoreTake(swapSem_, pdMS_TO_TICKS(20));
@@ -343,7 +343,7 @@ Sum2033::Buffer& Sum2033::acquire() {
   return b;
 }
 
-void Sum2033::submit(Buffer& b) {
+void SumPanel::submit(Buffer& b) {
   const int8_t idx = int8_t(&b - buffers_);
   DmaDesc* head = b.descs;
   // Once it is reached, the new frame repeats until the next one is queued.
@@ -355,7 +355,7 @@ void Sum2033::submit(Buffer& b) {
   ++frames_;
 }
 
-void Sum2033::show(const uint8_t* rgb888, size_t stride) {
+void SumPanel::show(const uint8_t* rgb888, size_t stride) {
   if (!stride) stride = size_t(width()) * 3;
   const uint16_t* g = gamma_;
   render([=](int x, int y) -> Rgb16 {
@@ -364,7 +364,7 @@ void Sum2033::show(const uint8_t* rgb888, size_t stride) {
   });
 }
 
-void Sum2033::show(const uint16_t* rgb565, size_t stride) {
+void SumPanel::show(const uint16_t* rgb565, size_t stride) {
   if (!stride) stride = size_t(width());
   const uint16_t* g = gamma_;
   render([=](int x, int y) -> Rgb16 {
@@ -374,16 +374,16 @@ void Sum2033::show(const uint16_t* rgb565, size_t stride) {
   });
 }
 
-void Sum2033::showLinear(const Rgb16* pixels, size_t stride) {
+void SumPanel::showLinear(const Rgb16* pixels, size_t stride) {
   if (!stride) stride = size_t(width());
   render([=](int x, int y) -> Rgb16 { return pixels[size_t(y) * stride + size_t(x)]; });
 }
 
-void Sum2033::clear() {
+void SumPanel::clear() {
   render([](int, int) -> Rgb16 { return Rgb16{0, 0, 0}; });
 }
 
-void Sum2033::refresh() {
+void SumPanel::refresh() {
   if (!running_) return;
   Buffer& b = acquire();
   // Nothing is queued now, so the playing buffer holds the latest frame.
@@ -393,11 +393,11 @@ void Sum2033::refresh() {
   submit(b);
 }
 
-void Sum2033::setGamma(float gamma) {
+void SumPanel::setGamma(float gamma) {
   for (int i = 0; i < 256; ++i) gamma_[i] = uint16_t(lroundf(powf(i / 255.0f, gamma) * 65535.0f));
 }
 
-bool Sum2033::waitVSync(uint32_t timeoutMs) {
+bool SumPanel::waitVSync(uint32_t timeoutMs) {
   if (!running_) return false;
   const uint32_t start = vsyncs_;
   const TickType_t until = xTaskGetTickCount() + pdMS_TO_TICKS(timeoutMs);
@@ -409,6 +409,6 @@ bool Sum2033::waitVSync(uint32_t timeoutMs) {
   return true;
 }
 
-float Sum2033::refreshRate() const {
+float SumPanel::refreshRate() const {
   return layout_.valid() ? float(clockHz_) / float(layout_.frameWords()) : 0.0f;
 }

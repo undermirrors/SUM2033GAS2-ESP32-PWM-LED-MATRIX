@@ -5,13 +5,13 @@
 // with
 //   1. the original bit-banged driver (copied from the first version of
 //      src/main.cpp, GPIO calls replaced by the model), and
-//   2. the word stream built by sum2033::FrameLayout, clocked the way the
+//   2. the word stream built by sum::FrameLayout, clocked the way the
 //      ESP32-S3 LCD peripheral outputs it,
 // and the results are compared.
 //
 // Build & run (from the repository root):
 //   g++ -std=c++11 -O2 -Wall -Wextra -Ilib/SUM2033/src test/host/protocol_test.cpp
-//       lib/SUM2033/src/Sum2033Protocol.cpp -o protocol_test && ./protocol_test
+//       lib/SUM/src/SumProtocol.cpp -o protocol_test && ./protocol_test
 
 #include <algorithm>
 #include <math.h>
@@ -23,9 +23,9 @@
 #include <utility>
 #include <vector>
 
-#include "Sum2033Protocol.h"
+#include "SumProtocol.h"
 
-using namespace sum2033;
+using namespace sum;
 
 // ---------------------------------------------------------------------------
 // Panel model
@@ -373,7 +373,7 @@ static std::vector<std::pair<int, int> > expectedRuns(int scan, int gpr) {
 
 static void testAgainstReference() {
   printf("reference (bit-banged driver) vs DMA stream, 64x64, 13 bit, x16\n");
-  Sum2033Config cfg;
+  SumConfig cfg;
   cfg.width = 64;  // the reference bit-banged driver below is 64x64
   cfg.scan = 32;
   FrameLayout layout;
@@ -432,7 +432,7 @@ static void testConfig(int width, int scan, int bits, int mul, bool overlap, int
                        int brightness) {
   printf("width %d scan %d bits %d x%d %s halfPeriod %d gap %d\n", width, scan, bits, mul,
          overlap ? "overlapped" : "sequential", halfPeriod, gap);
-  Sum2033Config cfg;
+  SumConfig cfg;
   cfg.width = uint16_t(width);
   cfg.scan = uint8_t(scan);
   cfg.colorBits = uint8_t(bits);
@@ -506,16 +506,16 @@ static void testConfig(int width, int scan, int bits, int mul, bool overlap, int
 static void testInvalid() {
   printf("invalid configurations\n");
   FrameLayout layout;
-  Sum2033Config cfg;
+  SumConfig cfg;
   cfg.width = 60;
   CHECK(!layout.configure(cfg), "width 60");
-  cfg = Sum2033Config();
+  cfg = SumConfig();
   cfg.colorBits = 14;
   CHECK(!layout.configure(cfg), "14 bits");
-  cfg = Sum2033Config();
+  cfg = SumConfig();
   cfg.gclkMultiplier = 4;
   CHECK(!layout.configure(cfg), "x4");
-  cfg = Sum2033Config();
+  cfg = SumConfig();
   cfg.scan = 33;
   CHECK(!layout.configure(cfg), "scan 33");
 }
@@ -524,7 +524,7 @@ static void testInvalid() {
 // change, the rest of the stream stays identical.
 static void testRegisterOverrides() {
   printf("register overrides (32x32 four-scan: 64x16, scan 8, 10 bit, x8)\n");
-  Sum2033Config cfg;
+  SumConfig cfg;
   cfg.width = 64;
   cfg.scan = 8;
   cfg.colorBits = 10;
